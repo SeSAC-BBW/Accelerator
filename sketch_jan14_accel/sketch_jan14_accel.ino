@@ -2,8 +2,10 @@
 #include <LiquidCrystal_I2C.h>
 #include <SoftwareSerial.h>
 
+const int RX_PIN = 7;               // STM32 UART 수신 핀 (STM32의 PC10과 연결)
+
 LiquidCrystal_I2C lcd(0x27, 16, 2); // I2C 주소 설정 & 16칸 2줄
-SoftwareSerial mySerial(7, -1);     // 7을 RX로 설정 (STM32의 PC10과 연결)
+SoftwareSerial mySerial(RX_PIN, -1); // RX만 사용
 
 // 모터 쉴드 R3 고정 핀
 const int dir = 12;      // 회전 방향 제어
@@ -17,6 +19,13 @@ const byte encoderPinYellow = 5;  // 엔코더 노란색 선
 
 const int servoSignalPin = 6; // 다른 하드웨어로 신호를 보낼 핀
 const int relayPin = 4; // 릴레이 제어 핀
+const int RELAY_ON = LOW;     // 릴레이 모듈은 LOW에서 동작 (STM32 전원 공급)
+const int RELAY_OFF = HIGH;   // 전원 차단
+
+// STM32에서 받는 1바이트 메시지
+const int MSG_ENGINE_OFF = 0;
+const int MSG_ENGINE_ON = 1;
+const int MSG_BRAKE = 2;      // 브레이크 매핑값 4000 이상
 
 // 설정 변수
 volatile long pulseCount = 0;       // 인터럽트 서비스 루틴(ISR)에서 사용되므로 volatile 선언
@@ -27,12 +36,13 @@ const long interval = 100;
 int engine_status = 0;              // 0: 정지, 1: 시동
 const int MIN_PWM = 0;              // 모터 성능 최적화 설정
 const int POT_MAX_LIMIT = 400;      // 가변저항을 400까지만 돌려도 최대 속도가 나오게 설정
+const int POT_DEADZONE = 50;        // 이 값 이하는 정지
 
 void setup() {
   Serial.begin(9600);
   mySerial.begin(9600);
 
-  pinMode(7, INPUT_PULLUP); // 7번 핀을 입력으로 설정
+  pinMode(RX_PIN, INPUT_PULLUP); // 수신 핀을 입력으로 설정
 
   // LCD 및 모터 핀 초기화
   lcd.init();
@@ -54,7 +64,7 @@ void setup() {
   digitalWrite(brake, HIGH); // 초기 상태 정지
   digitalWrite(dir, HIGH);
   digitalWrite(servoSignalPin, LOW);
-  digitalWrite(relayPin, HIGH); // 릴레이 OFF (전원 차단)
+  digitalWrite(relayPin, RELAY_OFF); // 릴레이 OFF (전원 차단)
 }
 
 void loop() {
@@ -67,19 +77,19 @@ void loop() {
     Serial.print(val); 
     Serial.print(" ] -> ");
 
-    if (val == 0) {                       // Engine OFF 신호
+    if (val == MSG_ENGINE_OFF) {          // Engine OFF 신호
       Serial.println("Engine OFF");
       engine_status = 0;
       digitalWrite(servoSignalPin, LOW);  // 서보 트리거 OFF
-      digitalWrite(relayPin, HIGH);        // 릴레이 해제: STM32에 전원 차단
-    } 
-    else if (val == 1) {                  // Engine ON 신호
+      digitalWrite(relayPin, RELAY_OFF);  // 릴레이 해제: STM32에 전원 차단
+    }
+    else if (val == MSG_ENGINE_ON) {      // Engine ON 신호
       Serial.println("Engine ON");
       engine_status = 1;
       digitalWrite(servoSignalPin, LOW);  // 서보 트리거 OFF
-      digitalWrite(relayPin, LOW);       // 릴레이 작동: STM32에 전원 공급 시작
-    } 
-    else if (val == 2) {
+      digitalWrite(relayPin, RELAY_ON);   // 릴레이 작동: STM32에 전원 공급 시작
+    }
+    else if (val == MSG_BRAKE) {
       Serial.println("BRAKE OVER 4000 - SERVO ACTIVE");
       // 시동 상태는 유지하고 서보 신호만 보냄
       digitalWrite(servoSignalPin, HIGH); // 6번 핀으로 다른 STM32에 신호 전송
@@ -94,12 +104,12 @@ void loop() {
   int potValue = analogRead(potPin); 
   int motorSpeed = 0;
 
-  // 가변저항을 50 이상 돌렸을 때만 작동
-  if (engine_status == 1 && potValue > 50) { 
+  // 가변저항을 POT_DEADZONE보다 더 돌렸을 때만 작동
+  if (engine_status == 1 && potValue > POT_DEADZONE) {
     digitalWrite(brake, LOW);  // 모터를 돌리기 위해 브레이크 해제
 
-    // 가변저항의 입력 범위(51~1023)를 모터의 출력 범위(MIN_PWM~255)로 변환
-    motorSpeed = map(potValue, 51, POT_MAX_LIMIT, MIN_PWM, 255); 
+    // 가변저항 51~POT_MAX_LIMIT(400)을 모터 출력 MIN_PWM~255로 변환 (400 이상은 255로 제한)
+    motorSpeed = map(potValue, POT_DEADZONE + 1, POT_MAX_LIMIT, MIN_PWM, 255);
     motorSpeed = constrain(motorSpeed, 0, 255);
   } 
   else {
